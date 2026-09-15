@@ -1,0 +1,31 @@
+Dim oDoc As DrawingDocument
+oDoc = ThisApplication.ActiveDocument
+
+' DEFINE O NOME DA NOVA LEGENDA QUE VOCÊ QUER INSERIR
+' (Esta legenda já deve existir na pasta "Blocos de título" / "Title Blocks" dos Recursos de Desenho)
+Dim nomeNovaLegenda As String
+nomeNovaLegenda = "SELO EXTERNO"
+
+' Verifica se o novo bloco de título existe nos Recursos de Desenho
+Dim oTitleBlockDef As TitleBlockDefinition
+Try
+    oTitleBlockDef = oDoc.TitleBlockDefinitions.Item(nomeNovaLegenda)
+Catch
+    MessageBox.Show("A definição de legenda '" & nomeNovaLegenda & "' não foi encontrada nos Recursos de Desenho.", "Erro")
+    Return
+End Try
+
+Dim oSheet As Sheet
+' Percorre todas as folhas do desenho
+For Each oSheet In oDoc.Sheets
+    ' Ativa a folha para garantir a edição
+    oSheet.Activate
+    
+    ' Se a folha já tiver uma legenda, apaga a antiga primeiro
+    If Not oSheet.TitleBlock Is Nothing Then
+        oSheet.TitleBlock.Delete
+    End If
+    
+    ' Adiciona a nova legenda na folha atual
+    oSheet.AddTitleBlock(oTitleBlockDef)
+Next oSheet
