@@ -1,0 +1,713 @@
+' ============================================================
+' iLogic - Colorir Drawing View por PART NUMBER
+'
+' MESMO PART NUMBER = MESMA COR
+'
+' IMPORTANTE:
+' Esta versão evita alterar Layers enquanto as ocorrências
+' do Assembly estão sendo enumeradas.
+'
+' ============================================================
+
+Public Class ThisRule
+
+    Private partColors As New Dictionary(Of String, Integer())()
+    Private partLayers As New Dictionary(Of String, Layer)()
+    Private rnd As New Random()
+
+
+    ' ============================================================
+    ' MAIN
+    ' ============================================================
+
+    Sub Main()
+
+        Dim drawDoc As DrawingDocument = _
+            TryCast(ThisApplication.ActiveDocument, DrawingDocument)
+
+        If drawDoc Is Nothing Then
+
+            MsgBox("Abra um Drawing antes de executar a regra.")
+
+            Exit Sub
+
+        End If
+
+
+        ' --------------------------------------------------------
+        ' Selecionar Drawing View
+        ' --------------------------------------------------------
+
+        Dim drawView As DrawingView = Nothing
+
+        Try
+
+            drawView = ThisApplication.CommandManager.Pick( _
+                SelectionFilterEnum.kDrawingViewFilter, _
+                "Selecione uma Drawing View.")
+
+        Catch
+
+            Exit Sub
+
+        End Try
+
+
+        If drawView Is Nothing Then Exit Sub
+
+
+        ' --------------------------------------------------------
+        ' Obter Assembly
+        ' --------------------------------------------------------
+
+        Dim asmDef As AssemblyComponentDefinition = _
+            GetAssemblyDefinition(drawView)
+
+
+        If asmDef Is Nothing Then
+
+            MsgBox( _
+                "Não foi possível encontrar o Assembly " & _
+                "da Drawing View.")
+
+            Exit Sub
+
+        End If
+
+
+        ' --------------------------------------------------------
+        ' Preparação
+        ' --------------------------------------------------------
+
+        partColors.Clear()
+        partLayers.Clear()
+
+
+        Try
+
+            ThisApplication.ScreenUpdating = False
+
+
+            ' ====================================================
+            ' FASE 1
+            '
+            ' Somente LEITURA do Assembly
+            ' ====================================================
+
+            CollectPartNumbers( _
+                asmDef.Occurrences)
+
+
+            If partColors.Count = 0 Then
+
+                MsgBox("Nenhum Part Number foi encontrado.")
+
+                Exit Sub
+
+            End If
+
+
+            ' ====================================================
+            ' FASE 2
+            '
+            ' Criar cores
+            ' ====================================================
+
+            GenerateColors()
+
+
+            ' ====================================================
+            ' FASE 3
+            '
+            ' Criar Layers
+            ' ====================================================
+
+            CreateLayers(drawDoc)
+
+
+            ' ====================================================
+            ' FASE 4
+            '
+            ' Processar Drawing View
+            ' ====================================================
+
+            ProcessDrawingView( _
+                drawView, _
+                asmDef.Occurrences)
+
+
+            ThisApplication.ScreenUpdating = True
+
+
+            MsgBox( _
+                "Concluído." & vbCrLf & vbCrLf & _
+                "Part Numbers encontrados: " & _
+                partColors.Count)
+
+
+        Catch ex As Exception
+
+
+            ThisApplication.ScreenUpdating = True
+
+
+            MsgBox( _
+                "Erro:" & vbCrLf & vbCrLf & _
+                ex.Message)
+
+
+        End Try
+
+    End Sub
+
+
+    ' ============================================================
+    ' OBTER ASSEMBLY
+    ' ============================================================
+
+    Private Function GetAssemblyDefinition( _
+        drawView As DrawingView) _
+        As AssemblyComponentDefinition
+
+
+        Dim desc As DocumentDescriptor = _
+            drawView.ReferencedDocumentDescriptor
+
+
+        If desc Is Nothing Then Return Nothing
+
+
+        Dim doc As Document = _
+            desc.ReferencedDocument
+
+
+        If doc Is Nothing Then Return Nothing
+
+
+        ' --------------------------------------------------------
+        ' IAM
+        ' --------------------------------------------------------
+
+        If doc.DocumentType = _
+            DocumentTypeEnum.kAssemblyDocumentObject Then
+
+
+            Return TryCast( _
+                doc.ComponentDefinition, _
+                AssemblyComponentDefinition)
+
+
+        End If
+
+
+        ' --------------------------------------------------------
+        ' IPN
+        ' --------------------------------------------------------
+
+        If doc.DocumentType = _
+            DocumentTypeEnum.kPresentationDocumentObject Then
+
+
+            Dim presentation As PresentationDocument = _
+                TryCast(doc, PresentationDocument)
+
+
+            If presentation Is Nothing Then Return Nothing
+
+
+            Dim refs As DocumentDescriptorsEnumerator = _
+                presentation.ReferencedDocumentDescriptors
+
+
+            For i As Integer = 1 To refs.Count
+
+
+                Dim refDesc As DocumentDescriptor = _
+                    refs.Item(i)
+
+
+                If refDesc.ReferencedDocumentType = _
+                    DocumentTypeEnum.kAssemblyDocumentObject Then
+
+
+                    Dim asmDoc As AssemblyDocument = _
+                        TryCast( _
+                            refDesc.ReferencedDocument, _
+                            AssemblyDocument)
+
+
+                    If Not asmDoc Is Nothing Then
+
+                        Return asmDoc.ComponentDefinition
+
+                    End If
+
+
+                End If
+
+
+            Next
+
+
+        End If
+
+
+        Return Nothing
+
+
+    End Function
+
+
+    ' ============================================================
+    ' FASE 1
+    '
+    ' COLETAR PART NUMBERS
+    ' ============================================================
+
+    Private Sub CollectPartNumbers( _
+        occurrences As ComponentOccurrences)
+
+
+        For Each occ As ComponentOccurrence _
+            In occurrences
+
+
+            If occ.DefinitionDocumentType = _
+                DocumentTypeEnum.kPartDocumentObject Then
+
+
+                Dim pn As String = _
+                    GetPartNumber(occ)
+
+
+                If pn = "" Then
+
+                    pn = "[SEM PART NUMBER]"
+
+                End If
+
+
+                If Not partColors.ContainsKey(pn) Then
+
+                    partColors.Add(pn, Nothing)
+
+                End If
+
+
+            Else
+
+
+                Try
+
+                    If occ.SubOccurrences.Count > 0 Then
+
+                        CollectPartNumbers( _
+                            occ.SubOccurrences)
+
+                    End If
+
+                Catch
+
+                End Try
+
+
+            End If
+
+
+        Next
+
+
+    End Sub
+
+
+    ' ============================================================
+    ' FASE 2
+    '
+    ' GERAR CORES
+    ' ============================================================
+
+    Private Sub GenerateColors()
+
+
+        ' --------------------------------------------------------
+        ' Fazer uma lista dos Part Numbers.
+        ' --------------------------------------------------------
+
+        Dim names As New List(Of String)
+
+
+        For Each pn As String In partColors.Keys
+
+            names.Add(pn)
+
+        Next
+
+
+        ' --------------------------------------------------------
+        ' Gerar cor
+        ' --------------------------------------------------------
+
+        For Each pn As String In names
+
+
+            Dim rgb(2) As Integer
+
+
+            rgb(0) = rnd.Next(40, 256)
+            rgb(1) = rnd.Next(40, 256)
+            rgb(2) = rnd.Next(40, 256)
+
+
+            partColors(pn) = rgb
+
+
+        Next
+
+
+    End Sub
+
+
+    ' ============================================================
+    ' FASE 3
+    '
+    ' CRIAR LAYERS
+    ' ============================================================
+
+    Private Sub CreateLayers( _
+        drawDoc As DrawingDocument)
+
+
+        Dim layers As LayersEnumerator = _
+            drawDoc.StylesManager.Layers
+
+
+        Dim names As New List(Of String)
+
+
+        For Each pn As String In partColors.Keys
+
+            names.Add(pn)
+
+        Next
+
+
+        For Each pn As String In names
+
+
+            Dim layerName As String = _
+                GetLayerName(pn)
+
+
+            Dim layer As Layer = Nothing
+
+
+            Try
+
+                layer = layers.Item(layerName)
+
+            Catch
+
+                layer = Nothing
+
+            End Try
+
+
+            If layer Is Nothing Then
+
+
+                Try
+
+                    layer = _
+                        layers.Item(1).Copy(layerName)
+
+                Catch
+
+                    Continue For
+
+                End Try
+
+
+                Dim rgb As Integer() = _
+                    partColors(pn)
+
+
+                Dim c As Inventor.Color = _
+                    ThisApplication.TransientObjects.CreateColor( _
+                        rgb(0), _
+                        rgb(1), _
+                        rgb(2))
+
+
+                layer.Color = c
+
+
+                layer.LineType = _
+                    LineTypeEnum.kContinuousLineType
+
+
+                layer.LineWeight = 0.02
+
+
+            End If
+
+
+            If Not partLayers.ContainsKey(pn) Then
+
+                partLayers.Add(pn, layer)
+
+            Else
+
+                partLayers(pn) = layer
+
+            End If
+
+
+        Next
+
+
+    End Sub
+
+
+    ' ============================================================
+    ' FASE 4
+    '
+    ' PROCESSAR DRAWING
+    ' ============================================================
+
+    Private Sub ProcessDrawingView( _
+        drawView As DrawingView, _
+        occurrences As ComponentOccurrences)
+
+
+        For Each occ As ComponentOccurrence _
+            In occurrences
+
+
+            If occ.DefinitionDocumentType = _
+                DocumentTypeEnum.kPartDocumentObject Then
+
+
+                ProcessSingleOccurrence( _
+                    drawView, _
+                    occ)
+
+
+            Else
+
+
+                Try
+
+                    If occ.SubOccurrences.Count > 0 Then
+
+                        ProcessDrawingView( _
+                            drawView, _
+                            occ.SubOccurrences)
+
+                    End If
+
+                Catch
+
+                End Try
+
+
+            End If
+
+
+        Next
+
+
+    End Sub
+
+
+    ' ============================================================
+    ' PROCESSAR UMA ÚNICA OCORRÊNCIA
+    ' ============================================================
+
+    Private Sub ProcessSingleOccurrence( _
+        drawView As DrawingView, _
+        occ As ComponentOccurrence)
+
+
+        Dim pn As String = _
+            GetPartNumber(occ)
+
+
+        If pn = "" Then
+
+            pn = "[SEM PART NUMBER]"
+
+        End If
+
+
+        If Not partLayers.ContainsKey(pn) Then
+
+            Exit Sub
+
+        End If
+
+
+        Dim layer As Layer = _
+            partLayers(pn)
+
+
+        ' --------------------------------------------------------
+        ' Obter curvas
+        ' --------------------------------------------------------
+
+        Dim curves As DrawingCurvesEnumerator = Nothing
+
+
+        Try
+
+            curves = _
+                drawView.DrawingCurves(occ)
+
+        Catch
+
+            Exit Sub
+
+        End Try
+
+
+        If curves Is Nothing Then Exit Sub
+
+
+        ' --------------------------------------------------------
+        ' IMPORTANTE:
+        '
+        ' Primeiro copiar os segmentos para uma coleção.
+        ' Só depois alterar a Layer.
+        ' --------------------------------------------------------
+
+        Dim segments As New List(Of DrawingCurveSegment)
+
+
+        For Each curve As DrawingCurve In curves
+
+
+            For Each segment As DrawingCurveSegment _
+                In curve.Segments
+
+
+                segments.Add(segment)
+
+
+            Next
+
+
+        Next
+
+
+        ' --------------------------------------------------------
+        ' Agora a enumeração terminou.
+        ' Podemos alterar as Layers.
+        ' --------------------------------------------------------
+
+        If segments.Count = 0 Then Exit Sub
+
+
+        Dim objCollection As ObjectCollection = _
+            ThisApplication.TransientObjects. _
+            CreateObjectCollection()
+
+
+        For Each segment As DrawingCurveSegment _
+            In segments
+
+
+            objCollection.Add(segment)
+
+
+        Next
+
+
+        Try
+
+            drawView.Parent.ChangeLayer( _
+                objCollection, _
+                layer)
+
+        Catch
+
+            ' Se alguma curva não puder ser alterada,
+            ' simplesmente ignora.
+
+        End Try
+
+
+    End Sub
+
+
+    ' ============================================================
+    ' PART NUMBER
+    ' ============================================================
+
+    Private Function GetPartNumber( _
+        occ As ComponentOccurrence) As String
+
+
+        Try
+
+
+            Dim doc As Document = _
+                occ.Definition.Document
+
+
+            Dim props As PropertySet = _
+                doc.PropertySets.Item( _
+                    "Design Tracking Properties")
+
+
+            Dim prop As [Property] = _
+                props.Item("Part Number")
+
+
+            Return CStr(prop.Value).Trim()
+
+
+        Catch
+
+            Return ""
+
+
+        End Try
+
+
+    End Function
+
+
+    ' ============================================================
+    ' NOME DA LAYER
+    ' ============================================================
+
+    Private Function GetLayerName( _
+        pn As String) As String
+
+
+        Dim name As String = pn
+
+
+        name = name.Replace("/", "_")
+        name = name.Replace("\", "_")
+        name = name.Replace(":", "_")
+        name = name.Replace("*", "_")
+        name = name.Replace("?", "_")
+        name = name.Replace("""", "_")
+        name = name.Replace("<", "_")
+        name = name.Replace(">", "_")
+        name = name.Replace("|", "_")
+
+
+        If name.Length > 200 Then
+
+            name = name.Substring(0, 200)
+
+        End If
+
+
+        Return "COMP_" & name
+
+
+    End Function
+
+End Class
